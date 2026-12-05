@@ -1,12 +1,12 @@
-<meta name="description" content="Dashboard interativo: exposição ocupacional à IA no mercado de trabalho brasileiro (PNAD Contínua 2026Q1 × escores Eloundou et al. 2024).">
+<meta name="description" content="No Brasil, a exposição potencial à IA foi de 3,24 entre formais e 2,31 entre informais, em uma escala de 0 a 10. Médias ponderadas da PNAD Contínua, 1º trimestre de 2026.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" data-external="1">
 <link rel="canonical" href="https://coach-sarmelo.github.io/exposicao-ia-trabalho-informal-brasil/" data-external="1">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://coach-sarmelo.github.io/exposicao-ia-trabalho-informal-brasil/">
-<meta property="og:title" content="Exposição à IA no mercado de trabalho brasileiro — PNAD Contínua 2026Q1">
-<meta property="og:description" content="Dashboard interativo: exposição ocupacional à inteligência artificial no mercado de trabalho brasileiro, decomposição de informalidade e evidências empíricas da PNAD Contínua 2026Q1.">
+<meta property="og:title" content="Quem está mais exposto à IA no Brasil? Trabalho formal vs. informal (2026)">
+<meta property="og:description" content="No Brasil, a exposição potencial à IA foi de 3,24 entre formais e 2,31 entre informais, em uma escala de 0 a 10. Médias ponderadas da PNAD Contínua, 1º trimestre de 2026.">
 <meta property="og:image" content="https://coach-sarmelo.github.io/exposicao-ia-trabalho-informal-brasil/og-image.png">
 <meta property="og:image:secure_url" content="https://coach-sarmelo.github.io/exposicao-ia-trabalho-informal-brasil/og-image.png">
 <meta property="og:image:type" content="image/png">
@@ -17,15 +17,15 @@
 <meta property="og:site_name" content="Exposição à IA no Brasil">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:url" content="https://coach-sarmelo.github.io/exposicao-ia-trabalho-informal-brasil/">
-<meta name="twitter:title" content="Exposição à IA no mercado de trabalho brasileiro — PNAD Contínua 2026Q1">
-<meta name="twitter:description" content="Dashboard interativo: exposição ocupacional à inteligência artificial no mercado de trabalho brasileiro, decomposição de informalidade e evidências empíricas da PNAD Contínua 2026Q1.">
+<meta name="twitter:title" content="Quem está mais exposto à IA no Brasil? Trabalho formal vs. informal (2026)">
+<meta name="twitter:description" content="No Brasil, a exposição potencial à IA foi de 3,24 entre formais e 2,31 entre informais, em uma escala de 0 a 10. Médias ponderadas da PNAD Contínua, 1º trimestre de 2026.">
 <meta name="twitter:image" content="https://coach-sarmelo.github.io/exposicao-ia-trabalho-informal-brasil/og-image.png">
 <meta name="twitter:image:alt" content="Gradiente de exposição ocupacional à inteligência artificial por anos de escolaridade no Brasil">
 <style>
 :root{--ink:#111827;--muted:#4b5563;--line:#e5e7eb;--bg:#f6f7f9;--card:#fff;--accent:#0072B2;--primary:#012169;--gold:#B9975B}
-.skip-link{position:absolute;top:-40px;left:0;background:var(--accent);color:#fff;padding:8px 14px;z-index:2000;text-decoration:none;font-weight:600;border-radius:0 0 6px 0;transition:top .15s ease}
+.skip-link{position:absolute;top:-120px;left:0;background:var(--accent);color:#fff;padding:8px 14px;z-index:2000;text-decoration:none;font-weight:600;border-radius:0 0 6px 0;transition:top .15s ease}
 .skip-link:focus{top:0}
-#mainContent:focus{outline:none}
+
 .filterbar{background:#f8fafc;border:1px solid var(--line);border-radius:10px;padding:12px;margin:8px 0 14px;display:flex;flex-direction:column;gap:12px}
 .fgroup{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .flabel{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;width:100%;margin-bottom:2px}
@@ -109,4 +109,3 @@ table.econ-table tfoot td{padding:8px 10px;font-size:12px;color:var(--muted);tex
 @media (max-width:780px){.plot{height:300px}#bubble{height:430px}.econ-cards-grid{grid-template-columns:1fr}.filterbar{position:relative;top:auto}}
 </style>
 <!-- DASH_DATA -->
-<script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8" data-external="1"></script>

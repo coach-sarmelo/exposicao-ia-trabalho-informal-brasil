@@ -8,6 +8,12 @@ console.log('1. QUARTO DASHBOARD, ACCESSIBILITY & WCAG 2.1 AA CHECKS');
 console.log('======================================================================');
 
 const html = fs.readFileSync(path.join(__dirname, '../docs/index.html'), 'utf8');
+const chartBundle = 'vendor/plotly-4.1.1.min.js';
+assert(html.includes(chartBundle) && !html.includes('https://cdn.plot.ly/'),
+  'Published dashboard must use its own Plotly bundle');
+assert(fs.readFileSync(path.join(__dirname, '../docs', chartBundle), 'utf8').slice(0, 100).includes('plotly.js v4.1.1') &&
+  fs.existsSync(path.join(__dirname, '../docs/vendor/plotly-LICENSE.txt')),
+  'Missing local chart library or license');
 
 // 0. Quarto Dashboard structure & filter configuration
 assert(html.includes('quarto-dashboard'), 'Quarto dashboard body/layout class missing');
@@ -19,8 +25,9 @@ console.log('  [PASS] Quarto dashboard layout & global filters (Region + Formali
 
 // 1. Skip link
 assert(html.includes('.skip-link{position:absolute;'), 'Skip link CSS missing');
-assert(html.includes('<a href="#mainContent" class="skip-link">Pular para o conteúdo principal</a>'), 'Skip link anchor missing');
-assert(html.includes('<main id="mainContent" tabindex="-1">'), 'Main landmark ID/tabindex missing');
+assert(html.includes('id="quarto-skip-link"') && html.includes('skip.href = \'#\' + page.id'),
+  'The native skip link must follow the active page');
+assert(html.includes('<section id="mainContent" aria-label="Resultado principal">'), 'Opening section missing');
 console.log('  [PASS] Skip link & landmark configured correctly');
 
 // 2. Focus visible
@@ -34,15 +41,16 @@ assert(html.includes('.econ-badge.blue{background:#e8f0fe;color:#174ea6}'), 'Blu
 assert(html.includes('.dim{color:#4b5563;'), 'Dim element contrast not fixed');
 console.log('  [PASS] Color contrast on decomp bar segment, badges, and dim text meets WCAG AA/AAA');
 
-// 4. Decorative emojis wrapped in aria-hidden
-assert(html.includes('<span aria-hidden="true">✉️ </span>'), 'Email emoji not aria-hidden');
-assert(html.includes('<span aria-hidden="true">📄 </span>'), 'Paper emoji not aria-hidden');
-assert(html.includes('<span aria-hidden="true">💻 </span>'), 'GitHub emoji not aria-hidden');
-assert(html.includes('<span aria-hidden="true">🔗 </span>'), 'LinkedIn emoji not aria-hidden');
+// 4. Decorative emojis wrapped in aria-hidden and sidebar duplicates removed
+assert(!html.includes('class="sidebar-links"'), 'Duplicate .sidebar-links should be removed');
+assert(!html.includes('✉️'), 'Email emoji should be removed');
+assert(!html.includes('📄'), 'Paper emoji should be removed');
+assert(!html.includes('💻'), 'GitHub emoji should be removed');
+assert(!html.includes('🔗'), 'LinkedIn emoji should be removed');
 assert(html.includes('<span aria-hidden="true">‹ </span>Anterior'), 'Prev arrow not aria-hidden');
 assert(html.includes('Próxima <span aria-hidden="true"> ›</span>'), 'Next arrow not aria-hidden');
 assert(html.includes('<span aria-hidden="true">⬇ </span>Baixar CSV filtrado'), 'CSV download arrow not aria-hidden');
-console.log('  [PASS] All decorative emojis wrapped in aria-hidden with descriptive labels');
+console.log('  [PASS] Sidebar duplicates/emojis removed and remaining decorative emojis wrapped in aria-hidden');
 
 // 5. Accessible table headers
 assert(html.includes('tabindex="0" role="columnheader"'), 'Table headers role and tabindex missing');
@@ -272,6 +280,20 @@ assert.strictEqual(tVendedorSPFull.length, tVendedorSP.length, '"vendedor São P
 console.log(`  [PASS] Multi-token full state name "vendedor São Paulo" matched ${tVendedorSPFull.length} rows`);
 
 // 3.9 Numerical range filters (expoMin and expoMax)
+const limits = { tExpoMin: '', tExpoMax: '', tIncMin: '', tIncMax: '' };
+assert.strictEqual(Object.keys(DashApp.rangeErrors(limits)).length, 0);
+assert.strictEqual(Object.keys(DashApp.rangeErrors({ ...limits, tExpoMin: '0', tExpoMax: '10', tIncMin: '0' })).length, 0);
+for (const invalid of [{ tExpoMin: '-1' }, { tExpoMax: '11' }, { tIncMin: '-1' },
+  { tIncMax: 'Infinity' }, { tIncMin: '900', tIncMax: '500' }, { tExpoMin: '5', tExpoMax: '4' }]) {
+  assert(Object.keys(DashApp.rangeErrors({ ...limits, ...invalid })).length > 0);
+}
+assert(DashApp.rangeErrors(limits, { tExpoMin: true }).tExpoMin);
+state.q = '';
+state.incMin = state.incMax = '';
+state.expoMin = state.expoMax = '2.9';
+const exactExposure = DashApp.tableFilterIndices(allIdx);
+assert(exactExposure.length && exactExposure.every(i => V.expo[i] === Math.fround(2.9)),
+  'Inclusive decimal bounds must use the precision of the embedded index');
 state.q = '';
 state.expoMin = '5.0';
 state.expoMax = '7.0';
@@ -332,6 +354,73 @@ for (const c of cells.slice(0, 10)) {
   assert(c.jobs > 0, 'Cell jobs <= 0');
 }
 console.log(`  [PASS] regionOccCells: Generated ${cells.length} regional bubbles (n >= 20)`);
+
+// Reconcile the published comparisons with the embedded, weighted microdata.
+{
+  const groups = new Map();
+  let totalWeight = 0, validN = 0;
+  for (const i of allIdx) {
+    const w = V.w[i];
+    totalWeight += w;
+    if (!Number.isFinite(V.expo[i])) continue;
+    validN++;
+    // COD 041 and 051 belong to group 0, even when stored as 41 and 51.
+    const group = String(rawDashData.occs[V.occ[i]].code).padStart(3, '0')[0];
+    for (const key of ['Brasil', group, rawDashData.ufs[V.uf[i]], 'form' + V.informal[i]]) {
+      if (!groups.has(key)) groups.set(key, { w: 0, e: 0, inf: 0, edu: 0, inc: 0 });
+      const t = groups.get(key);
+      t.w += w;
+      t.e += w * V.expo[i];
+      t.inf += w * V.informal[i];
+      t.edu += w * V.edu[i];
+      t.inc += w * V.inc[i];
+    }
+  }
+  const fmt = (x, digits = 1) => x.toLocaleString('pt-BR', {
+    minimumFractionDigits: digits, maximumFractionDigits: digits
+  });
+  const plain = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  const formal = groups.get('form0'), informal = groups.get('form1');
+  const f = formal.e / formal.w, i = informal.e / informal.w;
+  for (const label of [fmt(validN, 0), fmt(V.n - validN, 0) + ' registros sem índice',
+    fmt(totalWeight / 1e6) + ' milhões', fmt(groups.get('Brasil').w / 1e6) + ' milhões',
+    'Formal ' + fmt(f, 2), 'Informal ' + fmt(i, 2),
+    fmt(f - i, 2) + ' ponto', fmt(100 * (1 - 3.9068 / 6.2285)) + '%',
+    fmt(100 * 3.9068 / 6.2285) + '%']) {
+    assert(plain.includes(label), 'Published summary disagrees with data: ' + label);
+  }
+  const opening = html.match(/<section id="mainContent"[^>]*>([\s\S]*?)<\/section>/)[1];
+  for (const mean of [f, i]) {
+    assert(opening.includes('width:' + (mean * 10).toFixed(1) + '%'),
+      'Opening bars must use the full 0–10 scale');
+  }
+  for (const evidence of ['Marcelo Moura Freire', 'Universidade de Coimbra', 'R e Python',
+    'href="./paper.pdf"', 'href="https://github.com/coach-sarmelo/exposicao-ia-trabalho-informal-brasil"',
+    'href="https://www.linkedin.com/in/marcelomfreire"']) {
+    assert(opening.includes(evidence), 'Missing research credit or link: ' + evidence);
+  }
+  const labels = ['Policiais e bombeiros militares', 'Diretores e gerentes',
+    'Profissionais das ciências e intelectuais', 'Técnicos de nível médio',
+    'Apoio administrativo', 'Serviços e comércio', 'Agropecuária',
+    'Produção e artesanato', 'Operadores de instalações e máquinas', 'Ocupações elementares'];
+  for (const [key, t] of groups) {
+    if (key.startsWith('form')) continue;
+    const pop = fmt(t.w / 1e6), expo = fmt(t.e / t.w, 2), rate = 100 * t.inf / t.w;
+    const study = fmt(t.edu / t.w, 2), income = 'R$ ' + fmt(t.inc / t.w, 0);
+    if (rawDashData.ufs.includes(key)) {
+      const values = [fmt(100 - rate) + '%', fmt(rate) + '%', expo, study, income, pop].join(' ');
+      assert(plain.includes(key + ' (') && plain.split(key + ' (').some((part, j) =>
+        j > 0 && part.slice(part.indexOf(')') + 2).startsWith(values)), 'UF mismatch: ' + key);
+    } else {
+      const label = key === 'Brasil' ? 'Brasil com índice disponível' : labels[Number(key)];
+      assert(plain.includes([label, pop, expo, fmt(rate) + '%', study, income].join(' ')),
+        'Occupation table mismatch: ' + key);
+    }
+  }
+  assert(!/62,8% empresas|canal organizacional direto|vantagem do trabalho formal vem/i.test(html));
+  console.log('  [PASS] Summary, denominators, occupational groups and all 27 UFs match');
+}
 
 console.log('\n======================================================================');
 console.log('ALL VERIFICATION BATTERIES PASSED PERFECTLY!');

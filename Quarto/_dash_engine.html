@@ -225,19 +225,99 @@
     if (el.offsetParent === undefined) return true;
     return el.offsetParent !== null && el.clientWidth > 50;
   }
+  // Keep the national overview independent of the chart download. Every plot
+  // has an equivalent summary table, also usable without hover or a network.
+  var plotStatus = 'idle';
+  function ensurePlots() {
+    if (global.Plotly || plotStatus === 'loading') return;
+    plotStatus = 'loading';
+    var script = document.createElement('script');
+    // The published page lives in docs/. A local Quarto preview is one level away.
+    var base = /\/Quarto\/index\.html$/i.test(location.pathname) ? '../docs/' : './';
+    script.src = base + 'vendor/plotly-4.1.1.min.js';
+    script.onload = script.onerror = function () {
+      plotStatus = global.Plotly ? 'ready' : 'failed';
+      Object.keys(plotSpecs).forEach(function (id) {
+        var el = document.getElementById(id);
+        plotAlternative(id, el, plotSpecs[id].traces);
+      });
+      flushVisiblePlots(true);
+    };
+    document.head.appendChild(script);
+  }
+  function plotAlternative(id, el, traces) {
+    var box = document.getElementById(id + '-values');
+    if (!box) {
+      box = document.createElement('details');
+      box.id = id + '-values';
+      box.className = 'plot-values';
+      el.after(box);
+    }
+    var offline = !global.Plotly;
+    el.hidden = offline;
+    if (offline) box.open = true;
+    else if (box.dataset.loading === 'true') box.open = false;
+    box.dataset.loading = String(offline);
+    var title = document.createElement('summary');
+    title.textContent = !traces.length ? 'Sem dados neste recorte. Amplie os filtros.' :
+      offline ? (plotStatus === 'failed' ? 'Gráfico indisponível. Consulte os valores abaixo.' :
+        'Carregando gráfico. Valores disponíveis na tabela.') : 'Consultar dados do gráfico';
+    box.replaceChildren(title);
+    if (!traces.length) return;
+    var wrap = document.createElement('div'), table = document.createElement('table');
+    wrap.className = 'tscroll'; wrap.tabIndex = 0;
+    var regional = id === 'bubble', income = id === 'scatInc', education = id === 'scatEdu';
+    var headings = regional ? ['Região','Ocupação','Índice','Informalidade','Ocupados','Registros'] :
+      [income ? 'Decil e renda mediana' : education ? 'Estudo' : 'Faixa',
+        income || education ? 'Índice médio' : id === 'scatInf' ? 'Informalidade' : 'Distribuição','Ocupados','Registros'];
+    function row(parent, values, tag) {
+      var tr = parent.insertRow();
+      values.forEach(function (v) {
+        var cell = document.createElement(tag);
+        if (tag === 'th') cell.scope = 'col';
+        cell.textContent = v; tr.appendChild(cell);
+      });
+    }
+    row(table.createTHead(), headings, 'th');
+    var body = table.createTBody();
+    traces.forEach(function (trace) {
+      (trace.customdata || []).forEach(function (d) {
+        if (!d || !d.n) return;
+        if (regional) row(body, [trace.name,d.name,d.exp,d.inf+'%',d.jobs,d.n], 'td');
+        else if (education || income) {
+          if (d.ylab) row(body, [income ? d.d + 'º · R$ ' + d.med : d.xlab,d.ylab,d.pop,d.n], 'td');
+        } else row(body, [d.band || d.lab,d.rate || d.val,d.pop,d.n], 'td');
+      });
+    });
+    table.setAttribute('aria-label', el.closest('figure').querySelector('.ph b').textContent);
+    wrap.appendChild(table); box.appendChild(wrap);
+  }
   function drawPlotNow(id, el) {
     var spec = plotSpecs[id];
     if (!spec || !el || typeof Plotly === 'undefined') return;
     var lay = deepMerge({}, spec.layout);
     if (el.clientWidth > 50) lay.width = el.clientWidth;
     lay.height = (id === 'bubble') ? (el.clientHeight >= 400 ? el.clientHeight : 560) : (el.clientHeight >= 260 ? el.clientHeight : 350);
-    Plotly.react(el, spec.traces, lay, PLCFG);
+    var narrow = el.clientWidth < 480;
+    spec.narrow = narrow;
+    if (narrow) {
+      lay.margin = { l: 48, r: 12, t: 22, b: 52 };
+      lay.dragmode = false;
+      if (id === 'bubble' && spec.traces.length) {
+        lay.annotations = [];
+        lay.xaxis.title.text = 'Exposição (0 a 10)';
+        lay.yaxis.title.text = 'Informalidade (%)';
+      }
+      if (lay.xaxis && lay.xaxis.dtick === 1) lay.xaxis.dtick = 2;
+    }
+    Plotly.react(el, spec.traces, lay, Object.assign({}, PLCFG, {displayModeBar: narrow ? false : 'hover'}));
     plotDirty[id] = false;
   }
   function react(id, traces, layout) {
     plotSpecs[id] = { traces: traces, layout: layout };
     plotDirty[id] = true;
     var el = document.getElementById(id);
+    if (el) plotAlternative(id, el, traces);
     if (el && typeof Plotly !== 'undefined' && isPlotVisible(el)) {
       drawPlotNow(id, el);
     }
@@ -257,7 +337,7 @@
     PLOT_IDS.forEach(function (id) {
       var el = document.getElementById(id);
       if (!el || !isPlotVisible(el)) return;
-      if (plotDirty[id] || forceRedraw || !el.data) {
+      if (plotDirty[id] || forceRedraw || !el.data || plotSpecs[id].narrow !== (el.clientWidth < 480)) {
         drawPlotNow(id, el);
       } else if (Plotly.Plots) {
         try {
@@ -310,9 +390,9 @@
     var age = wSummary(function (i) { return V.age[i]; }, V, idx);
     var expo = wSummary(function (i) { return V.expo[i]; }, V, idx);
     var cards = [
-      { v: fmtInt(idx.length), l: 'Indivíduos na amostra', s: 'respondem aos filtros ativos' },
-      { v: fmtPop(wsum), l: 'População ocupada estimada', s: 'Σ pesos amostrais (V1028)' },
-      { v: (expo.n && !isNaN(expo.mean)) ? nf2.format(expo.mean) : '—', l: 'Exposição média à IA', s: 'índice 0–10 · ' + fmtInt(expo.n) + ' com escore válido' },
+      { v: fmtInt(idx.length), l: 'Registros no recorte', s: 'Sem índice: ' + fmtInt(idx.length - expo.n) },
+      { v: fmtPop(wsum), l: 'População ocupada estimada', s: 'soma dos pesos do IBGE' },
+      { v: (expo.n && !isNaN(expo.mean)) ? nf2.format(expo.mean) : '—', l: 'Exposição média à IA', s: 'índice 0–10 · ' + fmtInt(expo.n) + ' com índice' },
       { v: isNaN(inf.mean) ? '—' : nf1.format(100 * inf.mean) + '%', l: 'Taxa de informalidade', s: 'ponderada' },
       { v: isNaN(inc.mean) ? '—' : fmtBRL(inc.mean), l: 'Rendimento habitual médio', s: 'R$/mês · mediana ' + (isNaN(inc.med) ? '—' : fmtBRL(inc.med)) },
       { v: isNaN(edu.mean) ? '—' : nf1.format(edu.mean), l: 'Escolaridade média', s: 'anos completos de estudo' }
@@ -331,15 +411,15 @@
       });
     }
     var vars = [
-      { label: 'Exposição à IA (0–10)', note: 'ocupações com escore', s: expo, dec: 2 },
+      { label: 'Exposição à IA (0–10)', note: 'ocupações com índice', s: expo, dec: 2 },
       { label: 'Escolaridade (anos)', note: '', s: edu, dec: 1 },
       { label: 'Idade (anos)', note: '', s: age, dec: 1 },
       { label: 'Rendimento mensal habitual (R$)', note: 'inclui rendas zero', s: inc, money: true },
-      { label: 'Informalidade (0/1)', note: 'média ponderada = taxa', s: inf, dec: 1 }
+      { label: 'Informalidade (0/1)', note: '1 = informal, 0 = formal. Multiplique a média por 100 para obter a taxa em %', s: inf, dec: 1 }
     ];
     var t = document.getElementById('descTable');
     if (t) {
-      var head = '<thead><tr><th class="tl">Variável</th><th>N</th><th>População</th><th>Média</th><th>DP</th><th>Mín</th><th>P25</th><th>Mediana</th><th>P75</th><th>Máx</th></tr></thead>';
+      var head = '<thead><tr><th class="tl">Variável</th><th>N</th><th>Ocupados estimados</th><th>Média</th><th>DP</th><th>Mín</th><th>P25</th><th>Mediana</th><th>P75</th><th>Máx</th></tr></thead>';
       var rowsH = vars.map(function (v) {
         var s = v.s;
         function f(x) {
@@ -391,20 +471,20 @@
       ws.push((x1 - x0) * 0.96);
       ys.push(isPct ? 100 * c / tot : c / 1e6);
       cus.push({
-        lab: binLabel(edges, b, dec, openUpper), val: isPct ? nf1.format(100 * c / tot) + '% da população' : nf2.format(c / 1e6) + ' milhões',
+        lab: binLabel(edges, b, dec, openUpper), val: isPct ? nf1.format(100 * c / tot) + '% dos ocupados incluídos' : nf2.format(c / 1e6) + ' milhões',
         pop: fmtPop(c), n: fmtInt(hh.nobs[b])
       });
     }
     var trace = {
       type: 'bar', x: xs, y: ys, width: ws, marker: { color: OI.blue },
       customdata: cus,
-      hovertemplate: '<b>%{customdata.lab}</b><br>%{customdata.val}<br>População: %{customdata.pop} · n amostral: %{customdata.n}<extra></extra>'
+      hovertemplate: '<b>%{customdata.lab}</b><br>%{customdata.val}<br>Ocupados estimados: %{customdata.pop} · n amostral: %{customdata.n}<extra></extra>'
     };
     var xcfg = { title: { text: yTitle }, tickvals: ticks.map(function (t) { return t.v; }), ticktext: ticks.map(function (t) { return t.l; }) };
     if (logPos) xcfg.range = [-0.02, Math.log10(450001)];
     react(id, [trace], baseLayout({
       xaxis: xcfg,
-      yaxis: { title: { text: isPct ? 'População estimada (%)' : 'População estimada (milhões)' }, rangemode: 'tozero' },
+      yaxis: { title: { text: isPct ? 'Ocupados incluídos (%)' : 'Ocupados (milhões)' }, rangemode: 'tozero' },
       bargap: 0.05
     }));
   }
@@ -417,9 +497,8 @@
       [16.5, 24.5, 34.5, 44.5, 54.5, 64.5, 86].map(function (v, j) { return { v: v, l: ['14–19', '20–29', '30–39', '40–49', '50–59', '60–69', '70+'][j] }; }), false, true);
     renderHistBar('histInc', H.inc, function (i) { return V.inc[i]; }, idx, 'Rendimento mensal (R$, escala log)',
       [0, 100, 1000, 10000, 100000].map(function (v) { return { v: Math.log10(v + 1), l: v === 0 ? '0' : fmtInt(v) }; }), false, true);
-    var isPct = state.histMode === 'pct';
-    setSub('sub-hist', 'barras ponderadas pelos pesos amostrais · eixo y: ' + (isPct ? '% da população estimada' : 'milhões de pessoas') +
-      ' · ocupações sem escore excluídas do painel 2a · rendas zero incluídas na 1ª faixa de 2d');
+    setSub('sub-hist', 'Índice de 0 a 10 · apenas registros com índice disponível');
+
   }
 
   /* ======================= PAINEL 3: CORRELAÇÕES ============================= */
@@ -460,14 +539,14 @@
       type: 'scatter', mode: 'lines+markers', x: tx, y: ty, name: 'Média ponderada por ano',
       line: { color: OI.vermillion, width: 3 }, marker: { size: 7, color: OI.vermillion },
       customdata: tc,
-      hovertemplate: '<b>Média por escolaridade</b><br>%{customdata.xlab} → exposição %{customdata.ylab}<br>População: %{customdata.pop} · n: %{customdata.n}<extra></extra>'
+      hovertemplate: '<b>Média por escolaridade</b><br>%{customdata.xlab} → exposição %{customdata.ylab}<br>Ocupados estimados: %{customdata.pop} · n: %{customdata.n}<extra></extra>'
     };
     react('scatEdu', [dots, trend], baseLayout({
       xaxis: { title: { text: 'Escolaridade (anos completos)' }, dtick: 2 },
       yaxis: { title: { text: 'Exposição à IA (índice 0–10)' }, range: [0, 10] }
     }));
-    setSub('sub-scatEdu', 'r ponderado = ' + nf3.format(r) + ' · pontos: amostra determinística de até ' + fmtInt(SCATTER_TARGET) +
-      ' indivíduos (hash estável) · linha vermelha: médias ponderadas exatas com todos os ' + fmtInt(valid.length) + ' indivíduos');
+    setSub('sub-scatEdu', 'Correlação ponderada: ' + (isNaN(r) ? 'indisponível' : nf3.format(r)) + ' · médias calculadas com ' + fmtInt(valid.length) + ' registros com índice.');
+
   }
   function renderScatterInc(idx) {
     var valid = idx.filter(function (i) { return !isNaN(V.expo[i]); });
@@ -500,14 +579,14 @@
       type: 'scatter', mode: 'lines+markers', x: tx, y: ty, name: 'Média ponderada por decil',
       line: { color: OI.vermillion, width: 3 }, marker: { size: 7, color: OI.vermillion },
       customdata: tc,
-      hovertemplate: '<b>Decil %{customdata.d} de renda</b> (mediana R$ %{customdata.med})<br>Exposição média: %{customdata.ylab}<br>População: %{customdata.pop} · n: %{customdata.n}<extra></extra>'
+      hovertemplate: '<b>Decil %{customdata.d} de renda</b> (mediana R$ %{customdata.med})<br>Exposição média: %{customdata.ylab}<br>Ocupados estimados: %{customdata.pop} · n: %{customdata.n}<extra></extra>'
     };
     react('scatInc', [dots, trend], baseLayout({
       xaxis: { type: 'log', range: [0.8, 5.7], title: { text: 'Rendimento mensal habitual (R$, escala log)' },
         tickvals: [10, 100, 1000, 10000, 100000], ticktext: ['10', '100', '1.000', '10.000', '100.000'] },
       yaxis: { title: { text: 'Exposição à IA (índice 0–10)' }, range: [0, 10] }
     }));
-    setSub('sub-scatInc', 'r ponderado (log₁₀ renda) = ' + nf3.format(r) + ' · eixo x logarítmico · rendas zero não aparecem como pontos (o eixo log não as representa), mas entram na linha (por decis) e em todas as estatísticas');
+    setSub('sub-scatInc', 'Correlação ponderada com log₁₀(renda + 1): ' + (isNaN(r) ? 'indisponível' : nf3.format(r)) + '. Rendas iguais a zero entram no cálculo, mas não aparecem como pontos no eixo logarítmico.');
   }
   function incomeDeciles(idx) {
     var pairs = [];
@@ -557,20 +636,20 @@
     for (var b2 = 0; b2 < 10; b2++) {
       if (!sw[b2]) continue;
       xs.push(b2 + 0.5); ys.push(100 * swi[b2] / sw[b2]);
-      cus.push({ band: b2 + '–' + (b2 + 1), rate: nf1.format(100 * swi[b2] / sw[b2]) + '%', pop: fmtPop(sw[b2]), n: fmtInt(nn[b2]) });
+      cus.push({ band: b2 === 9 ? '9 a 10' : b2 + ' a menos de ' + (b2 + 1), rate: nf1.format(100 * swi[b2] / sw[b2]) + '%', pop: fmtPop(sw[b2]), n: fmtInt(nn[b2]) });
     }
     if (!xs.length) { react('scatInf', [], emptyLayout()); setSub('sub-scatInf', ''); return; }
     var trace = {
-      type: 'scatter', mode: 'lines+markers', x: xs, y: ys,
+      type: 'scatter', mode: ys.every(function (v) { return Math.abs(v - ys[0]) < 1e-9; }) ? 'markers' : 'lines+markers', x: xs, y: ys,
       line: { color: OI.vermillion, width: 3 }, marker: { size: 8, color: OI.vermillion },
       customdata: cus,
-      hovertemplate: '<b>Exposição %{customdata.band}</b><br>Taxa de informalidade: %{customdata.rate}<br>População: %{customdata.pop} · n: %{customdata.n}<extra></extra>'
+      hovertemplate: '<b>Exposição %{customdata.band}</b><br>Taxa de informalidade: %{customdata.rate}<br>Ocupados estimados: %{customdata.pop} · n: %{customdata.n}<extra></extra>'
     };
     react('scatInf', [trace], baseLayout({
       xaxis: { title: { text: 'Exposição à IA (faixas de 1 ponto)' }, range: [0, 10], dtick: 1 },
-      yaxis: { title: { text: 'Taxa de informalidade (%)' }, rangemode: 'tozero' }
+      yaxis: { title: { text: 'Taxa de informalidade (%)' }, range: [-3, 103] }
     }));
-    setSub('sub-scatInf', 'agregação exata e ponderada de todos os indivíduos (sem amostragem) · ocupações sem escore excluídas');
+    setSub('sub-scatInf', state.forms.size === 1 ? 'Com apenas um vínculo, a taxa é fixa por definição. Selecione Formal e Informal para comparar as faixas.' : 'Percentual de informais entre os ocupados de cada faixa, com os pesos do IBGE.');
   }
 
   /* ==================== PAINEL 5: REGIÃO × OCUPAÇÃO ========================== */
@@ -588,7 +667,7 @@
     var minN = V.meta.minCellN || 30;
     var cells = regionOccCells(V, idx, minN);
     if (!cells.length) {
-      setSub('sub-bubble', '0 células região × ocupação nos filtros atuais.');
+      setSub('sub-bubble', 'Nenhum grupo com índice e pelo menos ' + minN + ' registros. Amplie os filtros.');
       react('bubble', [], emptyLayout());
       return;
     }
@@ -608,14 +687,15 @@
       if (c.expo < minX) minX = c.expo;
       if (c.expo > maxX) maxX = c.expo;
     });
-    var slope = sxx > 0 ? (sxy / sxx) : NaN;
+    var constantRate = cells.every(function (c) { return Math.abs(c.inf - meanInf) < 1e-9; });
+    var slope = !constantRate && sxx > 0 ? (sxy / sxx) : NaN;
     var intercept = meanInf - slope * meanExpo;
 
-    setSub('sub-bubble', fmtInt(cells.length) + ' células ativas (n ≥ ' + minN + ') · população representada: ' +
+    setSub('sub-bubble', fmtInt(cells.length) + ' grupos com ao menos ' + minN + ' registros · ocupados representados: ' +
       fmtPop(totJobs) + ' · exposição média: θ = ' + nf2.format(meanExpo) +
-      ' · informalidade média: ' + nf1.format(meanInf) + '% · inclinação WLS: ' +
-      (isNaN(slope) ? '—' : nf2.format(slope) + ' p.p./ponto de θ') +
-      ' · clique na legenda acima para isolar uma macrorregião');
+      ' · informalidade: ' + nf1.format(meanInf) + '% · ' +
+      (state.forms.size === 1 ? 'A taxa é fixa pelo filtro. Selecione Formal e Informal para comparar.' :
+        isNaN(slope) ? 'Sem variação suficiente para estimar uma tendência.' : 'Diferença estimada: ' + nf2.format(slope) + ' pontos percentuais de informalidade por ponto do índice.'));
 
     var maxJobs = cells[0].jobs, byRegion = {};
     cells.forEach(function (c) { (byRegion[c.region] = byRegion[c.region] || []).push(c); });
@@ -640,7 +720,7 @@
         }),
         hovertemplate: '<b>%{customdata.name}</b> (COD %{customdata.code})<br>' +
           'Macrorregião: <b>' + D.regions[rg] + '</b><br>' +
-          'Postos estimados: <b>%{customdata.jobs}</b> (n amostral = %{customdata.n})<br>' +
+          'Ocupados estimados: <b>%{customdata.jobs}</b> (n amostral = %{customdata.n})<br>' +
           'Exposição à IA (θ): <b>%{customdata.exp}</b> · Informalidade: <b>%{customdata.inf}%</b><br>' +
           'Rendimento médio: R$ %{customdata.inc} · Escolaridade média: %{customdata.edu} anos<extra></extra>'
       });
@@ -652,10 +732,10 @@
       var y1 = Math.max(0, Math.min(100, intercept + slope * x1));
       traces.push({
         type: 'scatter', mode: 'lines',
-        name: 'Ajuste WLS (' + nf1.format(slope) + ' p.p./θ)',
+        name: 'Tendência (' + nf1.format(slope) + ' p.p. por ponto)',
         x: [x0, x1], y: [y0, y1],
         line: { color: '#012169', width: 2.5, dash: 'dash' },
-        hovertemplate: '<b>Tendência estrutural WLS ponderada</b><br>Inclinação: ' +
+        hovertemplate: '<b>Tendência ponderada entre grupos</b><br>Inclinação: ' +
           nf2.format(slope) + ' p.p. de informalidade por ponto de exposição (θ)<extra></extra>'
       });
     }
@@ -697,6 +777,7 @@
       height: 560,
       showlegend: true,
       legend: {
+        itemclick: false, itemdoubleclick: false,
         orientation: 'h', x: 0, y: 1.03, xanchor: 'left', yanchor: 'bottom',
         bgcolor: 'rgba(255,255,255,0.94)', bordercolor: '#e5e7eb', borderwidth: 1,
         font: { size: 12.5, color: '#111827' }, itemsizing: 'constant'
@@ -723,8 +804,8 @@
     { k: 'uf', label: 'UF' },
     { k: 'region', label: 'Região' },
     { k: 'occName', label: 'Ocupação (COD)' },
-    { k: 'expo', label: 'Exposição', num: true },
-    { k: 'inc', label: 'Renda (R$)', num: true },
+    { k: 'expo', label: 'Exposição (0 a 10)', num: true },
+    { k: 'inc', label: 'Renda mensal (R$)', num: true },
     { k: 'edu', label: 'Escolaridade (anos)', num: true },
     { k: 'age', label: 'Idade (anos)', num: true },
     { k: 'sex', label: 'Sexo' },
@@ -744,7 +825,7 @@
   var occSearchStrings = null, ufSearchData = null;
   function getSearchStrings() {
     if (!occSearchStrings && D && D.occs) {
-      occSearchStrings = D.occs.map(function (o) { return deacc(o.name + ' ' + o.code); });
+      occSearchStrings = D.occs.map(function (o) { return deacc(o.name + ' ' + String(o.code).padStart(3, '0')); });
     }
     if (!ufSearchData && D && D.ufs) {
       ufSearchData = D.ufs.map(function (u) {
@@ -772,6 +853,8 @@
     }
     var eMin = parseFloat(state.expoMin), eMax = parseFloat(state.expoMax),
         iMin = parseFloat(state.incMin), iMax = parseFloat(state.incMax);
+    // Compare bounds at the same precision as the stored Float32 index.
+    eMin = Math.fround(eMin); eMax = Math.fround(eMax);
     var out = [];
     for (var k = 0; k < idx.length; k++) {
       var i = idx[k];
@@ -832,7 +915,8 @@
     });
   }
   function renderTable() {
-    tableIdx = tableFilterIndices(filteredIdx);
+    var error = validateSearch();
+    tableIdx = error ? [] : tableFilterIndices(filteredIdx);
     applySort();
     var total = tableIdx.length;
     var pages = Math.max(1, Math.ceil(total / PAGE));
@@ -848,7 +932,7 @@
     }).join('') + '</tr></thead>';
     var rowsH = '';
     if (total === 0) {
-      rowsH = '<tr><td colspan="' + COLS.length + '" style="text-align:center;padding:24px;color:var(--muted)">Nenhum registro encontrado para os filtros selecionados.</td></tr>';
+      rowsH = '<tr><td colspan="' + COLS.length + '" style="text-align:center;padding:24px;color:var(--muted)">' + (error ? 'Corrija os limites acima para consultar os registros.' : 'Nenhum resultado. Revise a busca ou amplie o recorte.') + '</td></tr>';
     } else {
       for (var r = s; r < e; r++) {
         var i = tableIdx[r];
@@ -857,7 +941,7 @@
           var v = cellValue(i, COLS[c].k);
           var cls = COLS[c].num ? ' class="tr"' : '';
           var txt;
-          if (v === null) txt = '<span class="dim">sem escore</span>';
+          if (v === null) txt = '<span class="dim">sem índice</span>';
           else if (COLS[c].k === 'expo') txt = nf1.format(v);
           else if (COLS[c].k === 'inc') txt = fmtInt(v);
           else if (COLS[c].k === 'wt') txt = nf1.format(v);
@@ -872,7 +956,7 @@
       function toggle() {
         var k = th.getAttribute('data-k');
         if (state.sortKey === k) state.sortDir *= -1; else { state.sortKey = k; state.sortDir = 1; }
-        renderTable();
+        state.page = 0; renderTable();
         var newTh = host.querySelector('th[data-k="' + k + '"]');
         if (newTh) newTh.focus();
       }
@@ -884,12 +968,10 @@
         }
       });
     });
-    var elTInfo = document.getElementById('tableInfo');
-    if (elTInfo) {
-      elTInfo.textContent =
-        (total === filteredIdx.length ? fmtInt(total) : fmtInt(total) + ' de ' + fmtInt(filteredIdx.length)) +
-        ' linhas · filtros globais' + (total !== filteredIdx.length ? ' + filtros da tabela' : '') + ' aplicados ao conjunto completo';
-    }
+    var count = fmtInt(total) + ' de ' + fmtInt(filteredIdx.length) + ' registros do recorte';
+    document.getElementById('tableInfo').textContent = error ? 'Exportação indisponível.' : count;
+    document.getElementById('searchFeedback').textContent = error || (total ? count + '. O CSV inclui todas as páginas.' :
+      'Nenhum resultado. Revise a ocupação, a UF e os limites ou amplie os filtros de região e vínculo.');
     var elPInfo = document.getElementById('pageInfo');
     if (elPInfo) {
       elPInfo.textContent = (total === 0)
@@ -898,9 +980,10 @@
     }
     var bPrev = document.getElementById('btnPrev'); if (bPrev) bPrev.disabled = (total === 0) || (state.page <= 0);
     var bNext = document.getElementById('btnNext'); if (bNext) bNext.disabled = (total === 0) || (state.page >= pages - 1);
-    var bCsv = document.getElementById('btnCsv'); if (bCsv) bCsv.disabled = (total === 0);
+    var bCsv = document.getElementById('btnCsv'); if (bCsv) bCsv.disabled = !total || !!searchPending || !!pending;
   }
   function exportCSV() {
+    if (pending || searchPending || validateSearch()) return;
     var idx = tableIdx;
     if (!idx || !idx.length) return;
     var head = ['uf', 'regiao', 'cod_ocupacao', 'ocupacao', 'exposicao_ia_0_10', 'renda_brl', 'anos_estudo', 'idade', 'sexo', 'cor_raca', 'formalidade', 'peso_amostral'];
@@ -923,26 +1006,186 @@
   function update() {
     filteredIdx = filterIndices(V, state);
     var wsum = 0; for (var k = 0; k < filteredIdx.length; k++) wsum += V.w[filteredIdx[k]];
+    refreshScope();
     var elCount = document.getElementById('activeCount');
     if (elCount) {
-      elCount.textContent = fmtInt(filteredIdx.length) + ' indivíduos · população estimada ' + fmtPop(wsum);
+      elCount.textContent = fmtInt(filteredIdx.length) + ' registros · ocupados estimados ' + fmtPop(wsum);
     }
-    renderKPIs(filteredIdx);
-    renderHists(filteredIdx);
-    renderScatterEdu(filteredIdx);
-    renderScatterInc(filteredIdx);
-    renderInfByExpo(filteredIdx);
-    renderBubbles(filteredIdx);
     state.page = 0;
-    renderTable();
+    rendered.clear();
+    renderCurrent();
   }
+
+  // Only calculate summaries, plots and sorted rows when their page is visited.
+  var rendered = new Set();
+  function activePage() { return document.querySelector('.dashboard-page.active'); }
+  function renderCurrent() {
+    var page = activePage();
+    if (!page) return;
+    var slot = page.querySelector('.scope-slot');
+    if (!slot) return;
+    var panel = document.getElementById('scope'), note = document.getElementById('scopeNote');
+    if (panel.parentNode !== slot) slot.append(panel, note);
+    if (rendered.has(page.id)) return;
+    if (page.id === 'explorar-dados') {
+      ensurePlots();
+      renderKPIs(filteredIdx); renderHists(filteredIdx);
+      renderScatterEdu(filteredIdx); renderScatterInc(filteredIdx); renderInfByExpo(filteredIdx);
+    } else if (page.id === 'panorama-regional') {
+      ensurePlots(); renderBubbles(filteredIdx);
+    } else if (page.id === 'microdados') renderTable();
+    rendered.add(page.id);
+  }
+
+  function refreshScope() {
+    function labels(set, names, all, none) {
+      return !set.size ? none : set.size === names.length ? all :
+        names.filter(function (_, i) { return set.has(i); }).join(', ');
+    }
+    setSub('scopeLabel', labels(state.regions, D.regions, 'Brasil', 'Nenhuma região') + ' · ' +
+      labels(state.forms, D.formLabels, 'Ambos os vínculos', 'Nenhum vínculo'));
+    setSub('scopeNote', !state.regions.size || !state.forms.size ?
+      'Abra Filtros e selecione pelo menos uma região e um vínculo.' : '');
+    document.querySelectorAll('.compare-both').forEach(function (b) {
+      b.hidden = state.forms.size !== 1 || !filteredIdx.length;
+    });
+  }
+
+  var fieldKeys = { tExpoMin: 'expoMin', tExpoMax: 'expoMax', tIncMin: 'incMin', tIncMax: 'incMax' };
+  var searchPending = null;
+  function rangeErrors(values, bad) {
+    var errors = {};
+    [['tExpoMin','tExpoMax','índice',10], ['tIncMin','tIncMax','rendimento',Infinity]].forEach(function (pair) {
+      var lo = pair[0], hi = pair[1], label = pair[2], max = pair[3];
+      [lo, hi].forEach(function (id) {
+        var v = Number(values[id]);
+        if ((bad && bad[id]) || !Number.isFinite(v) || v < 0 || v > max)
+          errors[id] = max === 10 ? 'Informe um índice entre 0 e 10.' : 'Informe um rendimento em reais igual ou superior a zero.';
+      });
+      if (!errors[lo] && !errors[hi] && values[lo] !== '' && values[hi] !== '' && Number(values[lo]) > Number(values[hi]))
+        errors[lo] = errors[hi] = 'O mínimo de ' + label + ' deve ser menor ou igual ao máximo.';
+    });
+    return errors;
+  }
+  function validateSearch() {
+    var values = {}, bad = {};
+    Object.keys(fieldKeys).forEach(function (id) {
+      var el = document.getElementById(id);
+      values[id] = el.value; bad[id] = el.validity.badInput;
+    });
+    var errors = rangeErrors(values, bad);
+    Object.keys(fieldKeys).forEach(function (id) {
+      var el = document.getElementById(id);
+      el.setAttribute('aria-invalid', String(!!errors[id]));
+      if (errors[id]) el.setAttribute('aria-describedby','searchFeedback');
+      else el.removeAttribute('aria-describedby');
+    });
+    return Array.from(new Set(Object.values(errors))).join(' ');
+  }
+  function bindSearch() {
+    function change() {
+      clearTimeout(searchPending);
+      state.q = document.getElementById('tq').value;
+      Object.keys(fieldKeys).forEach(function (id) { state[fieldKeys[id]] = document.getElementById(id).value; });
+      document.getElementById('btnCsv').disabled = true;
+      searchPending = setTimeout(function () {
+        searchPending = null; state.page = 0; renderTable();
+      }, 180);
+    }
+    var ids = ['tq'].concat(Object.keys(fieldKeys));
+    ids.forEach(function (id) { document.getElementById(id).addEventListener('input', change); });
+    document.getElementById('clearSearch').onclick = function () {
+      ids.forEach(function (id) { document.getElementById(id).value = ''; });
+      change(); document.getElementById('tq').focus();
+    };
+  }
+
+  function bindFigures() {
+    var dialog = document.createElement('dialog');
+    dialog.className = 'figure-view';
+    dialog.setAttribute('aria-label', 'Figura ampliada');
+    dialog.innerHTML = '<button type="button" class="btn-dash">Fechar figura</button>' +
+      '<div class="figure-scroll" role="region" aria-label="Figura ampliada, com rolagem" tabindex="0"></div>';
+    document.body.appendChild(dialog);
+    dialog.querySelector('button').onclick = function () { dialog.close(); };
+    dialog.addEventListener('close', function () { dialog.lastElementChild.replaceChildren(); });
+    document.querySelectorAll('.dashboard-page img[alt]').forEach(function (img) {
+      if (!img.alt || !img.closest('.card-body')) return;
+      var button = document.createElement('button');
+      button.type = 'button'; button.className = 'btn-dash ghost figure-zoom';
+      button.textContent = 'Ampliar figura';
+      button.setAttribute('aria-haspopup','dialog');
+      button.setAttribute('aria-label','Ampliar figura. ' + img.alt);
+      button.onclick = function () {
+        var copy = new Image();
+        copy.src = img.currentSrc || img.src; copy.alt = img.alt;
+        var scroll = dialog.lastElementChild;
+        scroll.replaceChildren(copy); dialog.showModal();
+        scroll.scrollLeft = scroll.scrollTop = 0;
+      };
+      (img.closest('figure, p') || img).after(button);
+    });
+  }
+
+  function bindNavigation() {
+    var nav = document.querySelector('#quarto-dashboard-header nav'), toggle = nav.querySelector('.navbar-toggler');
+    nav.classList.replace('navbar-expand-md','navbar-expand-xl');
+    toggle.setAttribute('aria-label','Menu das seções');
+    var menu = document.getElementById('dashboard-collapse');
+    var skip = document.getElementById('quarto-skip-link');
+    skip.classList.add('skip-link');
+    skip.textContent = 'Pular para o conteúdo principal';
+    function sync() {
+      var page = activePage();
+      if (!page) return;
+      page.tabIndex = -1;
+      skip.href = '#' + page.id;
+      renderCurrent();
+    }
+    function focusPage() {
+      var page = activePage();
+      if (!page) return;
+      page.focus({preventScroll:true});
+      page.scrollIntoView({block:'start'});
+    }
+    skip.addEventListener('click', function (e) { e.preventDefault(); e.stopImmediatePropagation(); focusPage(); }, true);
+    menu.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && menu.classList.contains('show') && toggle.offsetWidth) {
+        toggle.click(); toggle.focus();
+      }
+    });
+    menu.addEventListener('click', function (e) {
+      if (!e.target.closest('[role=tab]') || !toggle.offsetWidth) return;
+      if (menu.classList.contains('show')) toggle.click();
+      requestAnimationFrame(function () { sync(); focusPage(); });
+    });
+    document.addEventListener('shown.bs.tab', sync);
+    sync();
+  }
+
   var pending = null;
   function scheduleUpdate() {
+    document.getElementById('btnCsv').disabled = true;
     if (pending) clearTimeout(pending);
     pending = setTimeout(function () { pending = null; update(); }, 60);
   }
 
   function init() {
+    if (typeof global.$ === 'undefined') {
+      global.$ = function () {
+        return {
+          trigger: function () { return this; },
+          on: function () { return this; },
+          off: function () { return this; }
+        };
+      };
+    }
+    if (typeof document !== 'undefined' && document.querySelectorAll) {
+      Array.prototype.forEach.call(document.querySelectorAll('.quarto-dashboard-links a'), function (a) {
+        a.setAttribute('target', '_blank');
+        a.setAttribute('rel', 'noopener noreferrer');
+      });
+    }
     D = global.DASH_DATA;
     V = decodeData(D);
     occSearchStrings = null;
@@ -951,31 +1194,21 @@
     state.regions = new Set(D.regions.map(function (_, ix) { return ix; }));
     state.forms = new Set([0, 1]);
     buildFilterBar(scheduleUpdate);
-    var deb = null;
-    function tableChanged() {
-      if (deb) clearTimeout(deb);
-      deb = setTimeout(function () { deb = null; state.page = 0; renderTable(); }, 180);
-    }
-    var elClear = document.getElementById('fClear');
-    if (elClear) {
-      elClear.addEventListener('click', function () {
-        if (deb) { clearTimeout(deb); deb = null; }
-        state.regions = new Set(D.regions.map(function (_, ix) { return ix; }));
+    bindSearch();
+    document.getElementById('fClear').onclick = function () {
+      state.regions = new Set(D.regions.map(function (_, i) { return i; }));
+      state.forms = new Set([0, 1]);
+      buildFilterBar(scheduleUpdate); scheduleUpdate();
+    };
+    document.querySelectorAll('.compare-both').forEach(function (b) {
+      b.onclick = function () {
         state.forms = new Set([0, 1]);
-        state.q = '';
-        state.expoMin = '';
-        state.expoMax = '';
-        state.incMin = '';
-        state.incMax = '';
-        state.page = 0;
-        ['tq', 'tExpoMin', 'tExpoMax', 'tIncMin', 'tIncMax'].forEach(function (id) {
-          var el = document.getElementById(id);
-          if (el) el.value = '';
-        });
         buildFilterBar(scheduleUpdate);
+        var target = b.closest('figure').querySelector('.ph');
+        target.tabIndex = -1; target.focus();
         scheduleUpdate();
-      });
-    }
+      };
+    });
     var elHistMode = document.getElementById('histMode');
     if (elHistMode) {
       elHistMode.addEventListener('change', function () {
@@ -983,22 +1216,12 @@
         renderHists(filteredIdx);
       });
     }
-    var elTq = document.getElementById('tq');
-    if (elTq) {
-      elTq.addEventListener('input', function () { state.q = this.value; tableChanged(); });
-    }
-    var keyMap = { tExpoMin: 'expoMin', tExpoMax: 'expoMax', tIncMin: 'incMin', tIncMax: 'incMax' };
-    Object.keys(keyMap).forEach(function (id) {
-      var el = document.getElementById(id);
-      if (el) el.addEventListener('input', function () { state[keyMap[id]] = this.value; tableChanged(); });
-    });
     var bPrev = document.getElementById('btnPrev'); if (bPrev) bPrev.addEventListener('click', function () { state.page--; renderTable(); });
     var bNext = document.getElementById('btnNext'); if (bNext) bNext.addEventListener('click', function () { state.page++; renderTable(); });
     var bCsv = document.getElementById('btnCsv'); if (bCsv) bCsv.addEventListener('click', exportCSV);
     if (typeof document !== 'undefined' && document.addEventListener) {
       document.addEventListener('shown.bs.tab', function () {
-        flushVisiblePlots(true);
-        setTimeout(function () { flushVisiblePlots(true); }, 50);
+        setTimeout(function () { flushVisiblePlots(false); }, 50);
       });
     }
     if (typeof window !== 'undefined' && window.addEventListener) {
@@ -1016,11 +1239,13 @@
       }
     }
     update();
+    bindNavigation();
+    bindFigures();
   }
 
   /* ------------------------------- exports ---------------------------------- */
   var api = {
-    init: init, update: update,
+    init: init, update: update, rangeErrors: rangeErrors,
     decodeData: decodeData, filterIndices: filterIndices, wSummary: wSummary, wHist: wHist,
     wPearson: wPearson, binMeans2: binMeans2, regionOccCells: regionOccCells,
     hash01: hash01, subSample: subSample, b64ToBytes: b64ToBytes, toU32: toU32, toF32: toF32,
