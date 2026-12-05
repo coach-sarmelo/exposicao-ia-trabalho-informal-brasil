@@ -31,7 +31,7 @@ assert(html.includes('<section id="mainContent" aria-label="Resultado principal"
 console.log('  [PASS] Skip link & landmark configured correctly');
 
 // 2. Focus visible
-assert(html.includes('#dataTable th:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}'), 'Table header focus-visible style missing');
+assert(html.includes('#dataTable th button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}'), 'Sort button focus-visible style missing');
 assert(html.includes('.chip:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible'), 'Interactive elements focus-visible missing');
 console.log('  [PASS] Focus visible styles present for buttons, links, inputs, selects, headers');
 
@@ -53,7 +53,8 @@ assert(html.includes('<span aria-hidden="true">⬇ </span>Baixar CSV filtrado'),
 console.log('  [PASS] Sidebar duplicates/emojis removed and remaining decorative emojis wrapped in aria-hidden');
 
 // 5. Accessible table headers
-assert(html.includes('tabindex="0" role="columnheader"'), 'Table headers role and tabindex missing');
+assert(html.includes('<th scope="col"') && html.includes('<button type="button" data-sort="'),
+  'Native sort buttons or table column scope missing');
 assert(html.includes('aria-sort='), 'Table headers aria-sort attribute missing');
 console.log('  [PASS] Table headers properly formatted with ARIA attributes & keyboard navigation');
 
@@ -109,10 +110,9 @@ console.log('===================================================================
 const scriptMatches = [...html.matchAll(/<script(?:\s+[^>]*)?>([\s\S]*?)<\/script>/g)];
 assert(scriptMatches.length >= 3, 'Expected at least 3 script tags in index.html');
 
-// Locate DASH_DATA script by content
-const dashDataScript = scriptMatches.find(s => s[1].includes('window.DASH_DATA ='));
-assert(dashDataScript, 'Could not find <script> containing window.DASH_DATA =');
-const dashDataCode = dashDataScript[1];
+assert(!scriptMatches.some(s => /^\s*window\.DASH_DATA\s*=/.test(s[1])),
+  'The opening must not contain the microdata payload');
+const dashDataCode = fs.readFileSync(path.join(__dirname, '../docs/data/dashboard-data.js'), 'utf8');
 const dataSandbox = { window: {} };
 vm.createContext(dataSandbox);
 vm.runInContext(dashDataCode, dataSandbox);

@@ -68,7 +68,7 @@ class TestBuildDashboard(unittest.TestCase):
         self.assertEqual(meta["minCellN"], 30)
         self.assertEqual(meta["scatterTarget"], 4000)
 
-    def test_embed_dash_data_update_and_generate(self):
+    def test_write_dash_data_update_and_generate(self):
         temp_dir = tempfile.mkdtemp()
         try:
             # Test generate into clean HTML
@@ -76,17 +76,20 @@ class TestBuildDashboard(unittest.TestCase):
             html_no_data.write_text("<!DOCTYPE html><html><head><title>Test</title></head><body><!-- DASH_DATA --></body></html>", encoding="utf-8")
 
             dummy_data = {"n": 10, "test": True}
-            bytes_written = build_dashboard.embed_dash_data_in_html(html_no_data, dummy_data)
+            bytes_written = build_dashboard.write_dash_data(html_no_data, dummy_data)
             self.assertGreater(bytes_written, 0)
             content = html_no_data.read_text(encoding="utf-8")
-            self.assertIn("<script>window.DASH_DATA = {\"n\":10,\"test\":true};</script>", content)
+            self.assertIn('name="dashboard-data-version"', content)
+            self.assertNotIn("window.DASH_DATA", content)
+            self.assertEqual(build_dashboard.read_dash_data(html_no_data), dummy_data)
 
             # Test update existing
             dummy_data_v2 = {"n": 20, "test": False}
-            build_dashboard.embed_dash_data_in_html(html_no_data, dummy_data_v2)
+            build_dashboard.write_dash_data(html_no_data, dummy_data_v2)
             content_v2 = html_no_data.read_text(encoding="utf-8")
-            self.assertIn("<script>window.DASH_DATA = {\"n\":20,\"test\":false};</script>", content_v2)
-            self.assertNotIn("\"n\":10", content_v2)
+            self.assertNotEqual(content, content_v2)
+            self.assertEqual(content_v2.count('name="dashboard-data-version"'), 1)
+            self.assertEqual(build_dashboard.read_dash_data(html_no_data), dummy_data_v2)
         finally:
             shutil.rmtree(temp_dir)
 

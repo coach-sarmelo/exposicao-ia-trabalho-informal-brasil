@@ -3,8 +3,8 @@
 
 Optionally renders `Quarto/index.qmd` via Quarto CLI, reads the individual
 microdata CSV (PNAD Contínua 2026Q1) and associated metadata, serializes columns
-into compact binary buffers, Base64-encodes them, and embeds or updates the
-`window.DASH_DATA` block inside `docs/index.html`.
+into compact binary buffers, Base64-encodes them, and writes the dashboard
+asset loaded by the interactive tabs.
 
 Adheres to:
   - AEA DCAS Open Science reproducibility standards
@@ -25,6 +25,8 @@ import array
 import base64
 import csv
 import datetime
+import hashlib
+import tempfile
 import json
 import os
 import re
@@ -42,6 +44,14 @@ DEFAULT_QMD_PATH = REPO_ROOT / "Quarto" / "index.qmd"
 
 sys.path.insert(0, str(SCRIPTS_DIR))
 from _paths import resolve_data_dir  # noqa: E402
+
+DASH_DATA_PATH = Path("data/dashboard-data.js")
+INLINE_DATA = re.compile(r"<script\b[^>]*>\s*window\.DASH_DATA\s*=\s*(\{[\s\S]*?\});?\s*</script>")
+DATA_VERSION = re.compile(r'<meta name="dashboard-data-version" content="([0-9a-f]+)">')
+VECTOR_FIGURES = (
+    "fig1_gradiente", "fig2_mediacao", "fig3_regional_slopes",
+    "fig5_robustez_forest", "fig_polish_forest",
+)
 
 # Canonical label definitions
 SEX_LABELS: list[str] = ["Homem", "Mulher"]
@@ -124,7 +134,15 @@ def render_quarto_dashboard(
 
     dest = Path(html_out_path).resolve()
     dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(rendered_html, dest)
+    html = rendered_html.read_text(encoding="utf-8")
+    for name in VECTOR_FIGURES:
+        png = qmd.parent / "images" / f"{name}.png"
+        svg = png.with_suffix(".svg")
+        if png.is_file() and svg.is_file():
+            png_data = base64.b64encode(png.read_bytes()).decode("ascii")
+            svg_data = base64.b64encode(svg.read_bytes()).decode("ascii")
+            html = html.replace(f"data:image/png;base64,{png_data}", f"data:image/svg+xml;base64,{svg_data}")
+    dest.write_text(html, encoding="utf-8", newline="\n")
     return dest
 
 
@@ -383,62 +401,57 @@ def build_dash_data(
     return dash_data
 
 
-def embed_dash_data_in_html(html_path: Path | str, dash_data: dict[str, Any]) -> int:
-    """Inject or update the `window.DASH_DATA` script block in target HTML file.
-
-    Supports both updating an existing `<script>window.DASH_DATA = ...</script>` block
-    and generating/inserting one into an HTML file where it does not yet exist.
-
-    Args:
-        html_path: Path to index.html dashboard file.
-        dash_data: Dictionary containing the structured dashboard payload.
-
-    Returns:
-        Total bytes written to the HTML file.
-
-    Raises:
-        FileNotFoundError: If the target HTML file does not exist.
-    """
+def write_dash_data(html_path: Path | str, dash_data: dict[str, Any]) -> int:
+    """Write the on-demand script and stamp its version into the HTML."""
     path = Path(html_path)
-    if not path.is_file():
-        raise FileNotFoundError(f"HTML target not found: {path}")
-
-    with open(path, "r", encoding="utf-8") as f:
-        content = f.read()
-
-    # Compact JSON representation without unnecessary whitespace
+    content = path.read_text(encoding="utf-8")
     serialized_json = json.dumps(dash_data, separators=(",", ":"), ensure_ascii=False)
-    replacement = f"<script>window.DASH_DATA = {serialized_json};</script>"
+    asset = f"window.DASH_DATA = {serialized_json};\n".encode("utf-8")
+    version = hashlib.sha256(asset).hexdigest()[:16]
+    meta = f'<meta name="dashboard-data-version" content="{version}">'
 
-    # Pattern matching any script tag containing window.DASH_DATA assignment
-    pattern = re.compile(r"<script\b[^>]*>\s*window\.DASH_DATA\s*=\s*[\s\S]*?;\s*<\/script>")
-    if pattern.search(content):
-        updated_content = pattern.sub(lambda _: replacement, content, count=1)
+    content = INLINE_DATA.sub("", content, count=1)
+    if DATA_VERSION.search(content):
+        content = DATA_VERSION.sub(meta, content, count=1)
     elif "<!-- DASH_DATA -->" in content:
-        updated_content = content.replace("<!-- DASH_DATA -->", replacement, 1)
-    elif '<script src="https://cdn.plot.ly' in content:
-        updated_content = content.replace(
-            '<script src="https://cdn.plot.ly',
-            f"{replacement}\n<script src=\"https://cdn.plot.ly",
-            1
-        )
-    elif "</head>" in content:
-        updated_content = content.replace("</head>", f"{replacement}\n</head>", 1)
-    elif "</body>" in content:
-        updated_content = content.replace("</body>", f"{replacement}\n</body>", 1)
+        content = content.replace("<!-- DASH_DATA -->", meta, 1)
     else:
-        updated_content = content + "\n" + replacement
+        content = content.replace("</head>", f"{meta}\n</head>", 1)
 
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
-        bytes_written = f.write(updated_content)
+    asset_path = path.parent / DASH_DATA_PATH
+    asset_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=asset_path.parent, delete=False) as temp:
+        temp_path = Path(temp.name)
+        temp.write(asset)
+    try:
+        temp_path.replace(asset_path)
+    finally:
+        temp_path.unlink(missing_ok=True)
+    path.write_text(content, encoding="utf-8", newline="\n")
+    return len(asset)
 
-    return bytes_written
+
+def read_dash_data(html_path: Path) -> dict[str, Any]:
+    """Read the current asset, or an older dashboard with inline data."""
+    content = html_path.read_text(encoding="utf-8")
+    version = DATA_VERSION.search(content)
+    if version:
+        asset = (html_path.parent / DASH_DATA_PATH).read_bytes()
+        digest = hashlib.sha256(asset).hexdigest()[:16]
+        if version.group(1) != digest:
+            raise ValueError("Dashboard data version does not match its asset")
+        script = asset.decode("utf-8").strip()
+        return json.loads(script.removeprefix("window.DASH_DATA = ").removesuffix(";"))
+    old_data = INLINE_DATA.search(content)
+    if not old_data:
+        raise ValueError("Could not find dashboard data")
+    return json.loads(old_data.group(1))
 
 
 def parse_args(args: Optional[list[str]] = None) -> argparse.Namespace:
     """Parse command line arguments."""
     parser = argparse.ArgumentParser(
-        description="Build and embed binary microdata payload into docs/index.html."
+        description="Build the dashboard's on-demand microdata asset."
     )
     parser.add_argument(
         "--data-dir",
@@ -461,7 +474,7 @@ def parse_args(args: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--render",
         action="store_true",
-        help="Render Quarto/index.qmd to docs/index.html before embedding DASH_DATA.",
+        help="Render Quarto/index.qmd to docs/index.html before writing DASH_DATA.",
     )
     parser.add_argument(
         "--quarter",
@@ -532,13 +545,11 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(f"  [FAIL] Target HTML not found: {html_path}")
             return 1
 
-        with open(html_path, "r", encoding="utf-8") as f:
-            html_content = f.read()
-        m = re.search(r"<script\b[^>]*>\s*window\.DASH_DATA\s*=\s*(\{[\s\S]*?\});?\s*<\/script>", html_content)
-        if not m:
-            print("  [FAIL] Could not extract DASH_DATA from target HTML.")
+        try:
+            existing_data = read_dash_data(html_path)
+        except (OSError, ValueError) as error:
+            print(f"  [FAIL] {error}")
             return 1
-        existing_data = json.loads(m.group(1))
 
         # Check binary columns
         all_match = True
@@ -570,9 +581,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         print("\n[DRY RUN] Target HTML was not modified.")
         return 0
 
-    print(f"\nEmbedding payload into {html_path}...")
-    bytes_written = embed_dash_data_in_html(html_path, dash_data)
-    print(f"  [SUCCESS] Updated {html_path} ({bytes_written:,} characters).")
+    bytes_written = write_dash_data(html_path, dash_data)
+    print(f"  [SUCCESS] Updated {html_path} and data asset ({bytes_written:,} bytes).")
     return 0
 
 

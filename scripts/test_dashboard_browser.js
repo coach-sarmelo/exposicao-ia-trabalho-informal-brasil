@@ -38,6 +38,7 @@ async function exercise(fallback) {
   try {
     await wait(450);
     await visit('resumo-executivo', false);
+    check(!window.DASH_DATA, 'Microdata loaded on the opening page');
     check(!window.Plotly, 'Chart bundle loaded before opening an interactive page');
     const zoom = q('.figure-zoom');
     zoom.focus();
@@ -46,6 +47,7 @@ async function exercise(fallback) {
     click('dialog button');
     check(document.activeElement === zoom, 'Return focus after zoom');
     await visit('explorar-dados', true);
+    check(window.DASH_DATA?.n === 228325, 'Microdata did not load on demand');
     if (fallback) {
       check(!window.Plotly && q('#histExpo-values[open] tbody tr'), 'Missing histogram fallback');
     } else {
@@ -101,10 +103,10 @@ async function exercise(fallback) {
     click('#btnCsv');
     const rows = (await csv.text()).trim().split(/\r?\n/).slice(1);
     check(rows.length === 1904 && rows.every(row => row.startsWith('SP,')), 'CSV content');
-    const th = q('#dataTable th');
-    th.focus();
-    th.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    check(document.activeElement.matches('th[aria-sort=ascending],th[aria-sort=descending]'), 'Sort focus');
+    const sort = q('#dataTable th button');
+    sort.focus();
+    sort.click();
+    check(document.activeElement.matches('th[aria-sort=ascending] button'), 'Sort focus');
     click('#fClear');
     await wait(300);
     check(q('#tq').value === 'vendedor SP', 'Shared reset erased local search');
@@ -126,6 +128,7 @@ const fallback = process.argv.includes('--fallback');
 const args = process.argv.slice(2).filter(a => a !== '--fallback');
 const widths = args.length ? args.map(Number) : [320, 390, 768, 1024, 1366];
 try {
+  fs.cpSync(path.join(__dirname, '../docs/data'), path.join(dir, 'data'), {recursive: true});
   if (!fallback) fs.cpSync(path.join(__dirname, '../docs/vendor'), path.join(dir, 'vendor'), {recursive: true});
   const html = fs.readFileSync(path.join(__dirname, '../docs/index.html'), 'utf8')
     .replace('<head>', '<head><meta http-equiv="Content-Security-Policy" content="script-src file: data: \'unsafe-inline\' \'unsafe-eval\'; connect-src \'none\'">')

@@ -232,9 +232,7 @@
     if (global.Plotly || plotStatus === 'loading') return;
     plotStatus = 'loading';
     var script = document.createElement('script');
-    // The published page lives in docs/. A local Quarto preview is one level away.
-    var base = /\/Quarto\/index\.html$/i.test(location.pathname) ? '../docs/' : './';
-    script.src = base + 'vendor/plotly-4.1.1.min.js';
+    script.src = assetPath('vendor/plotly-4.1.1.min.js');
     script.onload = script.onerror = function () {
       plotStatus = global.Plotly ? 'ready' : 'failed';
       Object.keys(plotSpecs).forEach(function (id) {
@@ -925,10 +923,12 @@
     var s = state.page * PAGE, e = Math.min(total, s + PAGE);
     var host = document.getElementById('dataTable');
     if (!host) return;
+    var focusedSort = host.contains(document.activeElement) && document.activeElement.dataset.sort;
     var thead = '<thead><tr>' + COLS.map(function (c) {
       var arrow = state.sortKey === c.k ? (state.sortDir > 0 ? ' ▲' : ' ▼') : '';
-      var ariaSort = state.sortKey === c.k ? (state.sortDir > 0 ? ' aria-sort="ascending"' : ' aria-sort="descending"') : ' aria-sort="none"';
-      return '<th data-k="' + c.k + '"' + ariaSort + ' tabindex="0" role="columnheader" title="Clique para ordenar por ' + c.label + '" aria-label="' + c.label + ': clique para ordenar">' + c.label + '<span aria-hidden="true">' + arrow + '</span></th>';
+      var ariaSort = state.sortKey === c.k ? (state.sortDir > 0 ? ' aria-sort="ascending"' : ' aria-sort="descending"') : '';
+      return '<th scope="col"' + ariaSort + '><button type="button" data-sort="' + c.k +
+        '" aria-label="Ordenar por ' + c.label + '">' + c.label + '<span aria-hidden="true">' + arrow + '</span></button></th>';
     }).join('') + '</tr></thead>';
     var rowsH = '';
     if (total === 0) {
@@ -952,22 +952,15 @@
       }
     }
     host.innerHTML = thead + '<tbody>' + rowsH + '</tbody>';
-    Array.prototype.forEach.call(host.querySelectorAll('th'), function (th) {
-      function toggle() {
-        var k = th.getAttribute('data-k');
-        if (state.sortKey === k) state.sortDir *= -1; else { state.sortKey = k; state.sortDir = 1; }
-        state.page = 0; renderTable();
-        var newTh = host.querySelector('th[data-k="' + k + '"]');
-        if (newTh) newTh.focus();
-      }
-      th.addEventListener('click', toggle);
-      th.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          toggle();
-        }
-      });
-    });
+    host.onclick = function (event) {
+      var button = event.target.closest('button[data-sort]');
+      if (!button) return;
+      var k = button.dataset.sort;
+      if (state.sortKey === k) state.sortDir *= -1; else { state.sortKey = k; state.sortDir = 1; }
+      state.page = 0;
+      renderTable();
+    };
+    if (focusedSort) host.querySelector('button[data-sort="' + focusedSort + '"]').focus({preventScroll:true});
     var count = fmtInt(total) + ' de ' + fmtInt(filteredIdx.length) + ' registros do recorte';
     document.getElementById('tableInfo').textContent = error ? 'Exportação indisponível.' : count;
     document.getElementById('searchFeedback').textContent = error || (total ? count + '. O CSV inclui todas as páginas.' :
@@ -1019,11 +1012,65 @@
   // Only calculate summaries, plots and sorted rows when their page is visited.
   var rendered = new Set();
   function activePage() { return document.querySelector('.dashboard-page.active'); }
+  function assetPath(path) {
+    return (/\/Quarto\/index\.html$/i.test(location.pathname) ? '../docs/' : './') + path;
+  }
+
+  var dataRequest = null;
+  function loadData(page) {
+    var notice = page.querySelector('.data-load');
+    if (!notice) {
+      notice = document.createElement('div');
+      notice.className = 'data-load';
+      notice.innerHTML = '<p role="status"></p><button class="btn-dash" type="button" hidden>Tentar novamente</button>';
+      Array.from(page.children).forEach(function (child) { child.inert = true; });
+      page.prepend(notice);
+    }
+    var status = notice.querySelector('[role=status]');
+    var retry = notice.querySelector('button');
+    retry.onclick = function () {
+      page.focus({preventScroll:true});
+      loadData(page);
+    };
+    retry.hidden = true;
+    status.textContent = 'Carregando dados do painel…';
+
+    if (!dataRequest) {
+      dataRequest = new Promise(function (resolve, reject) {
+        var script = document.createElement('script');
+        var version = document.querySelector('meta[name="dashboard-data-version"]');
+        script.src = assetPath('data/dashboard-data.js') + (version ? '?v=' + version.content : '');
+        script.onload = function () {
+          script.remove();
+          if (global.DASH_DATA) resolve(global.DASH_DATA);
+          else reject(new Error('DASH_DATA missing'));
+        };
+        script.onerror = function () { script.remove(); reject(new Error('DASH_DATA unavailable')); };
+        document.head.appendChild(script);
+      }).then(function (data) {
+        initializeData(data);
+        document.querySelectorAll('.data-load').forEach(function (message) {
+          var panel = message.parentElement;
+          message.remove();
+          Array.from(panel.children).forEach(function (child) { child.inert = false; });
+        });
+      }, function (error) {
+        dataRequest = null;
+        throw error;
+      });
+    }
+    dataRequest.catch(function () {
+      status.textContent = 'Não foi possível carregar os dados do painel.';
+      retry.hidden = false;
+    });
+  }
+
   function renderCurrent() {
     var page = activePage();
     if (!page) return;
     var slot = page.querySelector('.scope-slot');
     if (!slot) return;
+    if (!V) { loadData(page); return; }
     var panel = document.getElementById('scope'), note = document.getElementById('scopeNote');
     if (panel.parentNode !== slot) slot.append(panel, note);
     if (rendered.has(page.id)) return;
@@ -1186,7 +1233,13 @@
         a.setAttribute('rel', 'noopener noreferrer');
       });
     }
-    D = global.DASH_DATA;
+    if (global.DASH_DATA) initializeData(global.DASH_DATA);
+    bindNavigation();
+    bindFigures();
+  }
+
+  function initializeData(data) {
+    D = data;
     V = decodeData(D);
     occSearchStrings = null;
     ufSearchData = null;
@@ -1239,8 +1292,6 @@
       }
     }
     update();
-    bindNavigation();
-    bindFigures();
   }
 
   /* ------------------------------- exports ---------------------------------- */
@@ -1261,4 +1312,4 @@
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
 </script>
-<script>try{if(window.DASH_DATA){window.DashApp.init()}}catch(e){document.body.insertAdjacentHTML('afterbegin','<pre style="color:#b91c1c;padding:12px">Erro ao inicializar: '+e+'</pre>');throw e}</script>
+<script>window.DashApp.init();</script>
